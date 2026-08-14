@@ -1,32 +1,42 @@
-import express from "express";
 import dotenv from "dotenv";
-import { supabase } from "./config/superbase";
 
 dotenv.config();
+
+import express from "express";
+import authRoutes from "./routes/auth.routes.js";
+import storeRoutes from "./routes/store.routes.js";
+import productRoutes from "./routes/product.routes.js";
+import orderRoutes from "./routes/order.routes.js";
 
 const app = express();
 
 app.use(express.json());
 
-app.get("/", async (req, res) => {
-  const { data, error } = await supabase
-    .from("profiles")
-    .select("*")
-    .limit(1);
+// Auth
+app.use("/api/auth", authRoutes);
 
-  if (error) {
-    return res.status(500).json({
-      message: "Supabase connection failed",
-      error: error.message,
-    });
-  }
+// Stores
+app.use("/api/stores", storeRoutes);
 
+// Products
+app.use("/api/products", productRoutes);
+
+// Orders
+app.use("/api/orders", orderRoutes);
+
+// Health check
+app.get("/", (req, res) => {
   res.json({
-    message: "Reneo Backend + Supabase connected!",
-    data,
+    message: "Reneo Backend is running",
   });
 });
 
-app.listen(3000, () => {
-  console.log("Server running on http://localhost:3000");
-});
+const PORT = process.env.PORT || 3000;
+
+if (process.env.NODE_ENV !== "test") {
+  app.listen(PORT, () => {
+    console.log(`Server running on port ${PORT}`);
+  });
+}
+
+export default app;
