@@ -1,5 +1,9 @@
 import { Request, Response } from "express";
 import { supabase } from "../config/superbase.js";
+import {
+  orderEvents,
+  OrderCreatedPayload,
+} from "../events/order.events.js";
 
 export const createOrder = async (
   req: Request,
@@ -102,6 +106,72 @@ export const createOrder = async (
         message: "Order already created",
         order: data,
       });
+    }
+
+    const orderId = data?.id;
+
+    if (orderId) {
+      const { data: orderDetails, error: orderDetailsError } =
+        await supabase
+          .from("orders")
+          .select(`
+            id,
+            customer_id,
+            total_amount,
+            order_items (
+              product_id,
+              products (
+                stores (
+                  seller_id
+                )
+              )
+            )
+          `)
+          .eq("id", orderId)
+          .single();
+
+      if (!orderDetailsError && orderDetails) {
+        const sellerIds = new Set<string>();
+
+        for (const item of orderDetails.order_items ?? []) {
+          const products = Array.isArray(item.products)
+            ? item.products
+            : item.products
+              ? [item.products]
+              : [];
+
+          for (const product of products) {
+            const stores = Array.isArray(product.stores)
+              ? product.stores
+              : product.stores
+                ? [product.stores]
+                : [];
+
+            for (const store of stores) {
+              if (store?.seller_id) {
+                sellerIds.add(store.seller_id);
+              }
+            }
+          }
+        }
+
+        const eventPayload: OrderCreatedPayload = {
+          orderId: orderDetails.id,
+          customerId: orderDetails.customer_id,
+          sellerIds: Array.from(sellerIds),
+          totalAmount: Number(orderDetails.total_amount),
+        };
+
+        orderEvents.emit(
+          "ORDER_CREATED",
+          eventPayload
+        );
+      } else {
+        console.error(
+          "Unable to prepare ORDER_CREATED event:",
+          orderDetailsError?.message
+        );
+      }
     }
 
     return res.status(201).json({

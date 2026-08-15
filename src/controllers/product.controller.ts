@@ -29,11 +29,23 @@ export const createProduct = async (
       quantity === undefined
     ) {
       return res.status(400).json({
-        message: "store_id, name, category, price and quantity are required",
+        message:
+          "store_id, name, category, price and quantity are required",
       });
     }
 
-    // Check whether this store belongs to logged-in seller
+    if (Number(price) < 0) {
+      return res.status(400).json({
+        message: "Price cannot be negative",
+      });
+    }
+
+    if (Number(quantity) < 0) {
+      return res.status(400).json({
+        message: "Quantity cannot be negative",
+      });
+    }
+
     const { data: store, error: storeError } = await supabase
       .from("stores")
       .select("id")
@@ -47,7 +59,6 @@ export const createProduct = async (
       });
     }
 
-    // Create product
     const { data: product, error: productError } = await supabase
       .from("products")
       .insert({
@@ -66,7 +77,6 @@ export const createProduct = async (
       });
     }
 
-    // Create inventory
     const { error: inventoryError } = await supabase
       .from("inventory")
       .insert({
@@ -75,7 +85,6 @@ export const createProduct = async (
       });
 
     if (inventoryError) {
-      // Remove product if inventory creation fails
       await supabase
         .from("products")
         .delete()
@@ -91,7 +100,6 @@ export const createProduct = async (
       product,
       quantity,
     });
-
   } catch (error) {
     return res.status(500).json({
       message: "Internal server error",
@@ -114,29 +122,159 @@ export const getProducts = async (
         ? req.query.category.trim()
         : "";
 
-    const page = Math.max(
-      Number(req.query.page) || 1,
-      1
-    );
+    const minPriceRaw =
+      typeof req.query.min_price === "string"
+        ? req.query.min_price
+        : undefined;
 
-    const limit = Math.min(
-      Math.max(Number(req.query.limit) || 10, 1),
-      100
-    );
+    const maxPriceRaw =
+      typeof req.query.max_price === "string"
+        ? req.query.max_price
+        : undefined;
+
+    const minPrice =
+      minPriceRaw !== undefined &&
+      minPriceRaw.trim() !== ""
+        ? Number(minPriceRaw)
+        : undefined;
+
+    const maxPrice =
+      maxPriceRaw !== undefined &&
+      maxPriceRaw.trim() !== ""
+        ? Number(maxPriceRaw)
+        : undefined;
+
+    if (
+      minPrice !== undefined &&
+      (!Number.isFinite(minPrice) || minPrice < 0)
+    ) {
+      return res.status(400).json({
+        message: "min_price must be a valid non-negative number",
+      });
+    }
+
+    if (
+      maxPrice !== undefined &&
+      (!Number.isFinite(maxPrice) || maxPrice < 0)
+    ) {
+      return res.status(400).json({
+        message: "max_price must be a valid non-negative number",
+      });
+    }
+
+    if (
+      minPrice !== undefined &&
+      maxPrice !== undefined &&
+      minPrice > maxPrice
+    ) {
+      return res.status(400).json({
+        message: "min_price cannot be greater than max_price",
+      });
+    }
+
+    let availability: boolean | undefined;
+
+    if (typeof req.query.available === "string") {
+      if (
+        req.query.available === "true" ||
+        req.query.available === "1"
+      ) {
+        availability = true;
+      } else if (
+        req.query.available === "false" ||
+        req.query.available === "0"
+      ) {
+        availability = false;
+      } else {
+        return res.status(400).json({
+          message: "available must be true, false, 1 or 0",
+        });
+      }
+    }
+
+    const pageRaw =
+      typeof req.query.page === "string"
+        ? Number(req.query.page)
+        : 1;
+
+    const limitRaw =
+      typeof req.query.limit === "string"
+        ? Number(req.query.limit)
+        : 10;
+
+    if (!Number.isInteger(pageRaw) || pageRaw < 1) {
+      return res.status(400).json({
+        message: "page must be a positive integer",
+      });
+    }
+
+    if (
+      !Number.isInteger(limitRaw) ||
+      limitRaw < 1 ||
+      limitRaw > 100
+    ) {
+      return res.status(400).json({
+        message: "limit must be between 1 and 100",
+      });
+    }
+
+    const page = pageRaw;
+    const limit = limitRaw;
 
     const from = (page - 1) * limit;
     const to = from + limit - 1;
+
+    const sort =
+      typeof req.query.sort === "string"
+        ? req.query.sort
+        : "newest";
+
+    const allowedSorts = [
+      "price_asc",
+      "price_desc",
+      "name_asc",
+      "name_desc",
+      "newest",
+      "oldest",
+    ];
+
+    if (!allowedSorts.includes(sort)) {
+      return res.status(400).json({
+        message: `Invalid sort. Allowed values: ${allowedSorts.join(", ")}`,
+      });
+    }
+
+    const inventorySelect =
+      availability !== undefined
+        ? `
+          inventory!inner (
+            quantity
+          )
+        `
+        : `
+          inventory (
+            quantity
+          )
+        `;
 
     let query = supabase
       .from("products")
       .select(
         `
-        *,
-        inventory (
-          quantity
-        )
+        id,
+        store_id,
+        name,
+        description,
+        category,
+        price,
+        is_active,
+        created_at,
+        updated_at,
+        ${inventorySelect}
         `,
-        { count: "exact" }
+        {
+          count: "exact",
+        }
       )
       .eq("is_active", true);
 
@@ -148,13 +286,54 @@ export const getProducts = async (
       query = query.eq("category", category);
     }
 
+    if (minPrice !== undefined) {
+      query = query.gte("price", minPrice);
+    }
+
+    if (maxPrice !== undefined) {
+      query = query.lte("price", maxPrice);
+    }
+
+    if (availability === true) {
+      query = query.gt("inventory.quantity", 0);
+    }
+
+    if (availability === false) {
+      query = query.eq("inventory.quantity", 0);
+    }
+
+    switch (sort) {
+      case "price_asc":
+        query = query.order("price", { ascending: true });
+        break;
+
+      case "price_desc":
+        query = query.order("price", { ascending: false });
+        break;
+
+      case "name_asc":
+        query = query.order("name", { ascending: true });
+        break;
+
+      case "name_desc":
+        query = query.order("name", { ascending: false });
+        break;
+
+      case "oldest":
+        query = query.order("created_at", { ascending: true });
+        break;
+
+      case "newest":
+      default:
+        query = query.order("created_at", { ascending: false });
+        break;
+    }
+
     const {
       data: products,
       error,
       count,
-    } = await query
-      .range(from, to)
-      .order("created_at", { ascending: false });
+    } = await query.range(from, to);
 
     if (error) {
       return res.status(400).json({
@@ -170,6 +349,17 @@ export const getProducts = async (
         total: count ?? 0,
         totalPages: Math.ceil((count ?? 0) / limit),
       },
+      filters: {
+        search: search || null,
+        category: category || null,
+        min_price: minPrice ?? null,
+        max_price: maxPrice ?? null,
+        available:
+          availability !== undefined
+            ? availability
+            : null,
+        sort,
+      },
     });
   } catch (error) {
     return res.status(500).json({
@@ -177,8 +367,6 @@ export const getProducts = async (
     });
   }
 };
-
-
 
 export const getProductById = async (
   req: Request,
@@ -219,7 +407,6 @@ export const getProductById = async (
   }
 };
 
-
 export const updateProduct = async (
   req: Request,
   res: Response
@@ -232,23 +419,35 @@ export const updateProduct = async (
     }
 
     const { id } = req.params;
-    const { name, description, category, price } = req.body;
+    const {
+      name,
+      description,
+      category,
+      price,
+    } = req.body;
 
-    const { data: product, error: productError } = await supabase
-      .from("products")
-      .select(`
-        id,
-        stores!inner (
-          seller_id
-        )
-      `)
-      .eq("id", id)
-      .eq("stores.seller_id", req.user.id)
-      .single();
+    const { data: product, error: productError } =
+      await supabase
+        .from("products")
+        .select(`
+          id,
+          stores!inner (
+            seller_id
+          )
+        `)
+        .eq("id", id)
+        .eq("stores.seller_id", req.user.id)
+        .single();
 
     if (productError || !product) {
       return res.status(404).json({
         message: "Product not found or you don't own it",
+      });
+    }
+
+    if (price !== undefined && Number(price) < 0) {
+      return res.status(400).json({
+        message: "Price cannot be negative",
       });
     }
 
@@ -262,12 +461,26 @@ export const updateProduct = async (
       updated_at: new Date().toISOString(),
     };
 
-    if (name !== undefined) updates.name = name;
-    if (description !== undefined) updates.description = description;
-    if (category !== undefined) updates.category = category;
-    if (price !== undefined) updates.price = price;
+    if (name !== undefined) {
+      updates.name = name;
+    }
 
-    const { data: updatedProduct, error } = await supabase
+    if (description !== undefined) {
+      updates.description = description;
+    }
+
+    if (category !== undefined) {
+      updates.category = category;
+    }
+
+    if (price !== undefined) {
+      updates.price = Number(price);
+    }
+
+    const {
+      data: updatedProduct,
+      error,
+    } = await supabase
       .from("products")
       .update(updates)
       .eq("id", id)
@@ -284,14 +497,12 @@ export const updateProduct = async (
       message: "Product updated successfully",
       product: updatedProduct,
     });
-
   } catch (error) {
     return res.status(500).json({
       message: "Internal server error",
     });
   }
 };
-
 
 export const deleteProduct = async (
   req: Request,
@@ -306,7 +517,10 @@ export const deleteProduct = async (
 
     const { id } = req.params;
 
-    const { data: product, error: findError } = await supabase
+    const {
+      data: product,
+      error: findError,
+    } = await supabase
       .from("products")
       .select(`
         id,
@@ -338,7 +552,6 @@ export const deleteProduct = async (
     return res.status(200).json({
       message: "Product deleted successfully",
     });
-
   } catch (error) {
     return res.status(500).json({
       message: "Internal server error",
